@@ -1,38 +1,45 @@
-const router = require('express').Router({ mergeParams: true });
-const { soloAdmin, extraerIP } = require('../middleware/auth');
-const { obtenerCola, agregarCancion, siguienteCancion, eliminarCancion } = require('../services/queue');
+const { Router } = require('express');
+const { ErrorHttp } = require('../errores');
+const { limitePorMinuto } = require('../middleware/limite');
+const { soloPropietario } = require('../middleware/propietario');
+const { esIdValido } = require('../validacion');
 
-router.get('/', async (req, res) => {
-  try {
-    const cola = await obtenerCola(req.params.salaId);
-    res.json({ cola, total: cola.length });
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
+function validarId(req, res, next, id) {
+  if (!esIdValido(id)) throw new ErrorHttp(400, 'Identificador no válido');
+  next();
+}
 
-router.post('/', extraerIP, async (req, res) => {
-  const { fuente, id, titulo, artista, thumbnail, videoId, uri, previewUrl } = req.body;
-  if (!fuente || !id || !titulo || !artista)
-    return res.status(400).json({ error: 'Faltan campos requeridos' });
-  try {
-    const cancion = await agregarCancion(req.params.salaId,
-      { fuente, id, titulo, artista, thumbnail, videoId, uri, previewUrl },
-      req.ipCliente);
+function rutasCola({ cola, auth }) {
+  const router = Router();
+  const autorizar = soloPropietario({ cola, auth });
+
+  router.param('salaId', validarId);
+  router.param('cancionId', validarId);
+
+  router.get('/:salaId/cola', async (req, res) => {
+    const canciones = await cola.obtener(req.params.salaId);
+    res.json({ cola: canciones, total: canciones.length });
+  });
+
+  router.post('/:salaId/cola', limitePorMinuto(20), async (req, res) => {
+    const { fuente, id } = req.body ?? {};
+    const cancion = await cola.agregar(req.params.salaId, fuente, id);
     res.status(201).json({ mensaje: 'Canción agregada', cancion });
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
+  });
 
-router.post('/siguiente', soloAdmin, async (req, res) => {
-  try {
-    const sig = await siguienteCancion(req.params.salaId);
-    res.json({ cancion: sig });
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
+  router.post('/:salaId/cola/siguiente', autorizar, async (req, res) => {
+    const actualId = req.body?.actualId ?? null;
+    if (actualId !== null && !esIdValido(actualId))
+      throw new ErrorHttp(400, 'Identificador no válido');
+    res.json({ cancion: await cola.avanzar(req.params.salaId, actualId) });
+  });
 
-router.delete('/:cancionId', soloAdmin, async (req, res) => {
-  try {
-    await eliminarCancion(req.params.salaId, req.params.cancionId);
+  router.delete('/:salaId/cola/:cancionId', autorizar, async (req, res) => {
+    await cola.eliminar(req.params.salaId, req.params.cancionId);
     res.json({ mensaje: 'Eliminada' });
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
+  });
 
-module.exports = router;
+  return router;
+}
+
+module.exports = rutasCola;

@@ -1,40 +1,25 @@
-require('dotenv').config();
-const express = require('express');
-const http = require('http');
-const { Server } = require('socket.io');
-const cors = require('cors');
-const { db } = require('./config/firebase');
+require('dotenv').config({ quiet: true });
 
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5173' }
-});
+const faltantes = [
+  'FIREBASE_PROJECT_ID',
+  'FIREBASE_CLIENT_EMAIL',
+  'FIREBASE_PRIVATE_KEY',
+  'FIREBASE_DATABASE_URL',
+].filter(nombre => !process.env[nombre]);
 
-app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:5173' }));
-app.use(express.json());
+if (faltantes.length > 0) {
+  console.error(`Faltan variables de entorno: ${faltantes.join(', ')}. Revisa .env.example.`);
+  process.exit(1);
+}
 
-io.on('connection', socket => {
-  socket.on('unirse:sala', salaId => socket.join(`sala:${salaId}`));
-});
+const { db, auth } = require('./config/firebase');
+const { crearServidor } = require('./servidor');
 
-db.ref('salas').on('child_added', snap => {
-  const salaId = snap.key;
-  db.ref(`salas/${salaId}/cola`).on('value', colaSnap => {
-    const cola = [];
-    colaSnap.forEach(c => cola.push({ id: c.key, ...c.val() }));
-    io.to(`sala:${salaId}`).emit('cola:actualizada', { salaId, cola });
-  });
-});
-
-app.use('/api/buscar', require('./routes/buscar'));
-app.use('/api/salas/:salaId/cola', require('./routes/cola'));
-
-app.get('/health', (req, res) => res.json({ estado: 'ok' }));
-
+const servidor = crearServidor({ db, auth });
 const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => {
-  console.log(`\n Servidor corriendo en http://localhost:${PORT}`);
-  console.log(` YouTube: ${process.env.YOUTUBE_API_KEY ? 'OK' : 'sin clave'}`);
-  console.log(` Spotify: ${process.env.SPOTIFY_CLIENT_ID ? 'OK' : 'sin clave'}\n`);
+
+servidor.listen(PORT, () => {
+  console.log(`Servidor en http://localhost:${PORT}`);
+  console.log(`YouTube: ${process.env.YOUTUBE_API_KEY ? 'configurado' : 'sin clave'}`);
+  console.log(`Spotify: ${process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET ? 'configurado' : 'sin credenciales'}`);
 });

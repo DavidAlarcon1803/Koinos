@@ -1,21 +1,38 @@
-const router = require('express').Router();
-const { buscarEnYoutube } = require('../services/youtube');
-const { buscarEnSpotify } = require('../services/spotify');
+const { Router } = require('express');
+const { ErrorHttp } = require('../errores');
+const { limitePorMinuto } = require('../middleware/limite');
+const { FUENTES, buscar } = require('../services/catalogo');
 
-router.get('/', async (req, res) => {
-  const { q, fuente = 'ambas' } = req.query;
-  if (!q || q.trim().length < 2)
-    return res.status(400).json({ error: 'Escribe al menos 2 caracteres' });
+function rutasBuscar() {
+  const router = Router();
 
-  const resultado = { youtube: [], spotify: [] };
-  const tareas = [];
-  if (fuente === 'youtube' || fuente === 'ambas')
-    tareas.push(buscarEnYoutube(q, 6).then(r => resultado.youtube = r).catch(() => {}));
-  if (fuente === 'spotify' || fuente === 'ambas')
-    tareas.push(buscarEnSpotify(q, 6).then(r => resultado.spotify = r).catch(() => {}));
+  router.get('/', limitePorMinuto(60), async (req, res) => {
+    const { q, fuente = 'ambas' } = req.query;
+    const consulta = typeof q === 'string' ? q.trim() : '';
+    if (consulta.length < 2 || consulta.length > 100)
+      throw new ErrorHttp(400, 'La búsqueda debe tener entre 2 y 100 caracteres');
+    if (fuente !== 'ambas' && !FUENTES.includes(fuente))
+      throw new ErrorHttp(400, 'La fuente debe ser youtube, spotify o ambas');
 
-  await Promise.all(tareas);
-  res.json({ query: q, resultados: resultado });
-});
+    const elegidas = fuente === 'ambas' ? FUENTES : [fuente];
+    const resultados = { youtube: [], spotify: [] };
+    const errores = {};
 
-module.exports = router;
+    await Promise.all(elegidas.map(async f => {
+      try {
+        resultados[f] = await buscar(f, consulta);
+      } catch (e) {
+        console.error(`Búsqueda en ${f}:`, e.detalle ?? e);
+        errores[f] = 'no_disponible';
+      }
+    }));
+
+    if (Object.keys(errores).length === elegidas.length)
+      return res.status(502).json({ error: 'No se pudo completar la búsqueda', errores });
+    res.json({ query: consulta, resultados, errores });
+  });
+
+  return router;
+}
+
+module.exports = rutasBuscar;
